@@ -3,7 +3,8 @@
 
 用法：
   python scripts/check.py format              # 校验全部报告的格式、日期逻辑、疑似照抄
-  python scripts/check.py daily [--now ISO]   # 计划任务：应到报告是否到齐 + format + FRED 外部核对 + 预测打分
+  python scripts/check.py sources             # 只测外部数据源（FRED / Nasdaq / 财政部）是否可用
+  python scripts/check.py daily [--now ISO]   # 计划任务：应到报告是否到齐 + format + 外部数据核对 + 预测打分
 
 有问题时：在仓库开 Issue（同一问题只开一次），并以退出码 1 结束，GitHub 会发邮件通知。
 本地运行没有 GITHUB_TOKEN 时只打印，不开 Issue。
@@ -36,13 +37,11 @@ COVERED_UNTIL = dt.date.fromisoformat(CAL["covered_until"])
 
 INDEX_KEYS = ["spx", "dji", "ixic", "ndx", "rut"]
 RATE_KEYS = ["us2y", "us10y", "us30y"]
-FRED_INDEX = {"spx": "SP500", "dji": "DJIA", "ixic": "NASDAQCOM", "ndx": "NASDAQ100"}
-FRED_RATE = {"us2y": "DGS2", "us10y": "DGS10", "us30y": "DGS30"}
 NAME_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})\.md$")
 
-INDEX_TOL_PCT = 0.05   # 指数收盘与 FRED 相差超过 0.05% 视为错误
-CHG_TOL_PP = 0.03      # 涨跌幅与 FRED 推算相差超过 0.03 个百分点视为错误
-RATE_TOL_PP = 0.05     # 收益率与财政部 CMT 相差超过 5bp 只记警告（口径不同，允许小差）
+INDEX_TOL_PCT = 0.05   # 指数收盘与外部数据 相差超过 0.05% 视为错误
+CHG_TOL_PP = 0.03      # 涨跌幅与外部数据 推算相差超过 0.03 个百分点视为错误
+RATE_TOL_PP = 0.05     # 收益率与财政部官网 相差超过 5bp 只记警告（口径不同，允许小差）
 FRESH_DAYS = 7         # 只对最近 7 个自然日内的报告因外部核对失败而报错，避免旧问题天天报警
 
 
@@ -242,23 +241,83 @@ def run_presence(now_bj: dt.datetime):
             for d in expected_dates(now_bj) if d not in have]
 
 
-# ---------- FRED 外部核对 ----------
-def fetch_fred(series: str):
-    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}"
-    req = urllib.request.Request(url, headers={"User-Agent": "us-market-daily-check"})
-    with urllib.request.urlopen(req, timeout=40) as r:
-        raw = r.read().decode("utf-8")
-    out = {}
-    rows = csv.reader(io.StringIO(raw))
-    next(rows, None)
-    for row in rows:
-        if len(row) < 2:
-            continue
-        v = num(row[1]) if row[1] not in (".", "") else None
-        d = as_date(row[0])
-        if d and v is not None:
-            out[d] = v
+# ---------- 外部数据 ----------
+# 指数：有 FRED_API_KEY 时用 FRED 官方 API（S&P500、Dow、Nasdaq Composite、Nasdaq100）；
+#       没有 key 时退而用 Nasdaq 官网接口（只有 Nasdaq Composite、Nasdaq100）。
+# 美债：美国财政部官网每日收益率曲线 CSV（与 FRED 的 DGS 系列同源）。
+UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
+FRED_SERIES = {"spx": "SP500", "dji": "DJIA", "ixic": "NASDAQCOM", "ndx": "NASDAQ100"}
+NASDAQ_SYMBOL = {"ixic": "COMP", "ndx": "NDX"}
+TREASURY_COL = {"us2y": "2 Yr", "us10y": "10 Yr", "us30y": "30 Yr"}
+
+
+def http_get(url: str, accept: str = "*/*", timeout: int = 25) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8")
+
+
+def mdy(s: str):
+    try:
+        return dt.datetime.strptime(s.strip(), "%m/%d/%Y").date()
+    except ValueError:
+        return None
+
+
+def fetch_fred_api(series: str, key: str, since: dt.date):
+    url = ("https://api.stlouisfed.org/fred/series/observations"
+           f"?series_id={series}&file_type=json&observation_start={since}&api_key={key}")
+    data = json.loads(http_get(url, "application/json"))
+    return {as_date(o["date"]): num(o["value"]) for o in data.get("observations", [])
+            if o.get("value") not in (".", None) and as_date(o["date"])}
+
+
+def fetch_nasdaq(symbol: str, since: dt.date):
+    url = (f"https://api.nasdaq.com/api/quote/{symbol}/historical"
+           f"?assetclass=index&fromdate={since}&limit=9999")
+    data = json.loads(http_get(url, "application/json"))
+    rows = (((data or {}).get("data") or {}).get("tradesTable") or {}).get("rows") or []
+    return {mdy(r["date"]): num(r["close"]) for r in rows if mdy(r.get("date", "")) and num(r.get("close"))}
+
+
+def fetch_treasury(years):
+    out = {k: {} for k in TREASURY_COL}
+    for y in sorted(years):
+        url = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+               f"daily-treasury-rates.csv/{y}/all?type=daily_treasury_yield_curve"
+               f"&field_tdr_date_value={y}&page&_format=csv")
+        for row in csv.DictReader(io.StringIO(http_get(url, "text/csv"))):
+            d = mdy(row.get("Date", ""))
+            for k, col in TREASURY_COL.items():
+                v = num(row.get(col))
+                if d and v is not None:
+                    out[k][d] = v
     return out
+
+
+def fetch_reference(fms: dict, warns: list):
+    """返回 ({字段: {日期: 值}}, {字段: 来源名})"""
+    ref, label = {}, {}
+    if not fms:
+        return ref, label
+    since = min(fms) - dt.timedelta(days=10)
+    key = os.environ.get("FRED_API_KEY", "").strip()
+    for k in INDEX_KEYS:
+        try:
+            if key and k in FRED_SERIES:
+                ref[k], label[k] = fetch_fred_api(FRED_SERIES[k], key, since), f"FRED {FRED_SERIES[k]}"
+            elif k in NASDAQ_SYMBOL:
+                ref[k], label[k] = fetch_nasdaq(NASDAQ_SYMBOL[k], since), f"Nasdaq {NASDAQ_SYMBOL[k]}"
+        except Exception as e:
+            warns.append(f"{k} 外部数据下载失败，本次跳过：{e}")
+    if not key:
+        warns.append("未设置 FRED_API_KEY：S&P500、Dow 不做外部核对，预测打分改用后续报告自身的 S&P 收盘")
+    try:
+        for k, v in fetch_treasury({d.year for d in fms} | {dt.date.today().year}).items():
+            ref[k], label[k] = v, f"Treasury {TREASURY_COL[k]}"
+    except Exception as e:
+        warns.append(f"美国财政部收益率下载失败，本次跳过：{e}")
+    return ref, label
 
 
 def prev_value(series: dict, d: dt.date):
@@ -266,52 +325,53 @@ def prev_value(series: dict, d: dt.date):
     return series[max(earlier)] if earlier else None
 
 
-def run_crosscheck(fms: dict, today: dt.date, fred: dict):
+def run_crosscheck(fms: dict, today: dt.date, ref: dict, label: dict):
     errs, warns, rows = [], [], []
     for d, fm in sorted(fms.items()):
         fresh = (today - d).days <= FRESH_DAYS
         idx = fm.get("indices") or {}
-        for k, sid in FRED_INDEX.items():
-            s = fred.get(sid)
+        for k in INDEX_KEYS:
+            s = ref.get(k)
             if not s or d not in s:
                 continue
             mine = num((idx.get(k) or {}).get("close"))
             if mine is None:
                 continue
-            ref = s[d]
-            diff = (mine / ref - 1) * 100
+            r = s[d]
+            diff = (mine / r - 1) * 100
             ok = abs(diff) <= INDEX_TOL_PCT
             msg_ch = ""
             ch = num((idx.get(k) or {}).get("chg_pct"))
             pv = prev_value(s, d)
             if ch is not None and pv:
-                ref_ch = (ref / pv - 1) * 100
+                ref_ch = (r / pv - 1) * 100
                 if abs(ch - ref_ch) > CHG_TOL_PP:
                     ok = False
-                    msg_ch = f"；涨跌幅 {ch:+.2f}% vs FRED 推算 {ref_ch:+.2f}%"
-            rows.append([d, k, mine, ref, f"{diff:+.3f}", "ok" if ok else "MISMATCH"])
+                    msg_ch = f"；涨跌幅 {ch:+.2f}% vs 外部推算 {ref_ch:+.2f}%"
+            rows.append([d, k, mine, r, label.get(k, ""), f"{diff:+.3f}%", "ok" if ok else "MISMATCH"])
             if not ok:
-                m = f"美国 {d} {k}：报告 {mine} vs FRED {sid} {ref}（差 {diff:+.3f}%）{msg_ch}"
+                m = f"美国 {d} {k}：报告 {mine} vs {label.get(k)} {r}（差 {diff:+.3f}%）{msg_ch}"
                 (errs if fresh else warns).append(m)
         rates = fm.get("rates") or {}
-        for k, sid in FRED_RATE.items():
-            s = fred.get(sid)
+        for k in RATE_KEYS:
+            s = ref.get(k)
             if not s or d not in s:
                 continue
             mine = num((rates.get(k) or {}).get("yield_pct"))
             if mine is None:
                 continue
-            ref = s[d]
-            ok = abs(mine - ref) <= RATE_TOL_PP
-            rows.append([d, k, mine, ref, f"{mine - ref:+.3f}", "ok" if ok else "WARN"])
+            r = s[d]
+            ok = abs(mine - r) <= RATE_TOL_PP
+            rows.append([d, k, mine, r, label.get(k, ""), f"{(mine - r) * 100:+.1f}bp", "ok" if ok else "WARN"])
             if not ok:
-                warns.append(f"美国 {d} {k}：报告 {mine}% vs 财政部 CMT {ref}%（相差 >5bp，口径可能不同，请留意）")
+                warns.append(f"美国 {d} {k}：报告 {mine}% vs 财政部 {r}%（相差 >5bp，口径可能不同，请留意）")
     return errs, warns, rows
 
 
 # ---------- 预测打分 ----------
-def run_scoring(fms: dict, fred: dict):
-    spx = fred.get("SP500") or {}
+def run_scoring(fms: dict, ref: dict):
+    spx = ref.get("spx") or {}
+    own = {d: num(((fm.get("indices") or {}).get("spx") or {}).get("close")) for d, fm in fms.items()}
     rows = []
     for d, fm in sorted(fms.items()):
         fc = fm.get("forecast") or {}
@@ -321,9 +381,11 @@ def run_scoring(fms: dict, fred: dict):
         h = int(num(fc.get("horizon_trading_days")) or 3)
         thr = num(fc.get("threshold_pct")) or 1.0
         t_end = add_trading_days(d, h)
-        start = spx.get(d) or num(((fm.get("indices") or {}).get("spx") or {}).get("close"))
-        end = spx.get(t_end)
-        if not start or not end:
+        if spx.get(d) and spx.get(t_end):
+            start, end, src = spx[d], spx[t_end], "FRED"
+        elif own.get(d) and own.get(t_end):
+            start, end, src = own[d], own[t_end], "report"
+        else:
             continue
         ret = (end / start - 1) * 100
         outcome = "bull" if ret > thr else "bear" if ret < -thr else "base"
@@ -332,7 +394,7 @@ def run_scoring(fms: dict, fred: dict):
         rows.append({"us_trade_date": d, "p_base": p["base"], "p_bull": p["bull"], "p_bear": p["bear"],
                      "end_date": t_end, "spx_ret_pct": round(ret, 3), "outcome": outcome,
                      "brier": round(brier, 4), "top_pick_hit": int(top == outcome),
-                     "confidence": fc.get("confidence")})
+                     "confidence": fc.get("confidence"), "price_source": src})
     return rows
 
 
@@ -340,10 +402,10 @@ def write_scorecard(cross_rows, score_rows):
     SCORE_DIR.mkdir(exist_ok=True)
     with open(SCORE_DIR / "crosscheck.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["us_trade_date", "field", "report", "fred", "diff", "result"])
+        w.writerow(["us_trade_date", "field", "report", "reference", "source", "diff", "result"])
         w.writerows(cross_rows)
     cols = ["us_trade_date", "p_base", "p_bull", "p_bear", "end_date", "spx_ret_pct",
-            "outcome", "brier", "top_pick_hit", "confidence"]
+            "outcome", "brier", "top_pick_hit", "confidence", "price_source"]
     with open(SCORE_DIR / "forecasts.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
@@ -352,7 +414,7 @@ def write_scorecard(cross_rows, score_rows):
     n = len(score_rows)
     lines = ["# 预测记分卡", "", "由 GitHub Actions 自动生成，勿手改。口径见 SCHEMA.md 的 forecast 部分。", ""]
     if n == 0:
-        lines.append("暂无可打分的预测（需要目标日之后 3 个交易日的 FRED 收盘数据）。")
+        lines.append("暂无可打分的预测（需要目标日之后第 3 个交易日的 S&P 500 收盘）。")
     else:
         mb = sum(r["brier"] for r in score_rows) / n
         hit = sum(r["top_pick_hit"] for r in score_rows) / n
@@ -413,27 +475,31 @@ def open_issue(title: str, lines: list[str]):
 # ---------- 主流程 ----------
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["format", "daily"])
+    ap.add_argument("mode", choices=["format", "daily", "sources"])
     ap.add_argument("--now", help="模拟当前时间（ISO，按北京时间理解），测试用")
-    ap.add_argument("--no-fred", action="store_true", help="跳过 FRED 外部核对")
+    ap.add_argument("--no-fred", action="store_true", help="跳过外部数据核对（本地测试用）")
     a = ap.parse_args()
 
     now_bj = dt.datetime.fromisoformat(a.now).replace(tzinfo=BJ) if a.now else dt.datetime.now(BJ)
+    if a.mode == "sources":  # 只测外部数据源是否可用
+        w = []
+        fake = {now_bj.date() - dt.timedelta(days=20): {}}
+        ref, label = fetch_reference(fake, w)
+        for k, v in ref.items():
+            last = max(v) if v else None
+            print(f"{k:6s} {label[k]:22s} {len(v):4d} 条，最新 {last} = {v.get(last)}")
+        for x in w:
+            print(f"警告：{x}")
+        sys.exit(0 if ref else 1)
     errs, warns, fms = run_format()
     missing = []
     if a.mode == "daily":
         missing = run_presence(now_bj)
-        if not a.no_fred:
-            fred = {}
-            for sid in list(FRED_INDEX.values()) + list(FRED_RATE.values()):
-                try:
-                    fred[sid] = fetch_fred(sid)
-                except Exception as e:
-                    warns.append(f"FRED {sid} 下载失败，本次跳过该项核对：{e}")
-            ce, cw, crow = run_crosscheck(fms, now_bj.date(), fred)
-            errs += ce
-            warns += cw
-            write_scorecard(crow, run_scoring(fms, fred))
+        ref, label = ({}, {}) if a.no_fred else fetch_reference(fms, warns)
+        ce, cw, crow = run_crosscheck(fms, now_bj.date(), ref, label)
+        errs += ce
+        warns += cw
+        write_scorecard(crow, run_scoring(fms, ref))
 
     for w in warns:
         print(f"警告：{w}")

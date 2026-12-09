@@ -10,6 +10,10 @@ on:
     # 北京时间周二至周六 11:17（UTC 03:17），给 09:00 推送和失败重提留出两小时
     - cron: "17 3 * * 2-6"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "daily = 正常每日检查；sources = 只测外部数据源"
+        default: daily
 
 permissions:
   contents: write
@@ -37,14 +41,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scripts/check.py format
 
-      - name: 每日检查：到齐 + FRED 核对 + 预测打分
-        if: github.event_name != 'push'
+      - name: 测外部数据源（手动）
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'sources'
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: python scripts/check.py sources
+
+      - name: 每日检查：到齐 + 外部数据核对 + 预测打分
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'sources')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python scripts/check.py daily
 
       - name: 提交记分卡
-        if: always() && github.event_name != 'push'
+        if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'sources'))
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898315+github-actions[bot]@users.noreply.github.com"
