@@ -4,11 +4,12 @@ jobs:
   p:
     runs-on: ubuntu-latest
     steps:
-      - run: |
+      - shell: bash {0}
+        run: |
           UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
-          t(){ echo "== $1"; curl -sS -m 25 -A "$UA" -o /tmp/o -w "%{http_code} %{size_download}B %{time_total}s\n" "$2"; head -c 300 /tmp/o; echo; tail -c 200 /tmp/o; echo; }
+          t(){ echo "== $1"; curl -sS -m 25 -A "$UA" ${3:-} -o /tmp/o -w "%{http_code} %{size_download}B %{time_total}s\n" "$2"; head -c 300 /tmp/o; echo; tail -c 200 /tmp/o; echo; }
           t fred_ua "https://fred.stlouisfed.org/graph/fredgraph.csv?id=SP500"
-          t fred_noua_py "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10&cosd=2026-11-01"
+          t fred_http11 "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10&cosd=2026-11-01" --http1.1
           t treasury "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/2026/all?type=daily_treasury_yield_curve&field_tdr_date_value=2026&page&_format=csv"
           t stooq "https://stooq.com/q/d/l/?s=%5Espx&i=d"
           t yahoo "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=1mo&interval=1d"
