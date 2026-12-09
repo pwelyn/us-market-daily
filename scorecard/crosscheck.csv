@@ -1,6 +1,7 @@
 us_trade_date,field,report,reference,source,diff,result
-2026-12-08,ixic,24026.1,24026.1,Nasdaq COMP,+0.000%,ok
-2026-12-08,ndx,26691.38,26691.38,Nasdaq NDX,+0.000%,ok
+2026-12-08,dji,50738.8,50738.8,FRED DJIA,+0.000%,ok
+2026-12-08,ixic,24026.1,24026.1,FRED NASDAQCOM,+0.000%,ok
+2026-12-08,ndx,26691.38,26691.38,FRED NASDAQ100,+0.000%,ok
 2026-12-08,us2y,4.83,4.83,Treasury 2 Yr,+0.0bp,ok
 2026-12-08,us10y,5.01,5.01,Treasury 10 Yr,+0.0bp,ok
 2026-12-08,us30y,5.38,5.38,Treasury 30 Yr,+0.0bp,ok
