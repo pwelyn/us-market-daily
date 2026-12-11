@@ -223,9 +223,14 @@ def run_format():
 
 
 # ---------- 应到未到 ----------
+GRACE = dt.timedelta(hours=10, minutes=30)  # 北京 10:30 之后才要求当天的报告已到
+
+
 def expected_dates(now_bj: dt.datetime):
-    # 北京时间当天 09:00 推送的是前一个美国自然日的收盘
-    target = now_bj.date() - dt.timedelta(days=1)
+    # 北京时间当天 09:00 推送的是前一个美国自然日的收盘。
+    # GitHub 的定时任务可能延迟很久才跑（曾延迟到北京凌晨），
+    # 所以北京 10:30 之前运行时，只要求到前一天为止的报告。
+    target = (now_bj - GRACE).date() - dt.timedelta(days=1)
     out = []
     d = target
     for _ in range(FRESH_DAYS):
@@ -472,6 +477,28 @@ def open_issue(title: str, lines: list[str]):
         print(f"开 Issue 失败：{e}")
 
 
+def close_resolved_issues():
+    """缺报告的 Issue：所缺文件都已补上时自动关闭。"""
+    try:
+        issues = gh_api("GET", "/issues?state=open&labels=auto-check&per_page=100")
+        if not issues:
+            return
+        have = {d for d, _ in report_files()}
+        for i in issues:
+            if not i.get("title", "").startswith("[缺报告]"):
+                continue
+            dates = {as_date(x) for x in re.findall(r"美国 (\d{4}-\d{2}-\d{2})", i.get("body") or "")}
+            dates.discard(None)
+            if dates and dates <= have:
+                n = i["number"]
+                gh_api("POST", f"/issues/{n}/comments",
+                       {"body": "所缺报告已在仓库中，自动关闭。"})
+                gh_api("PATCH", f"/issues/{n}", {"state": "closed", "state_reason": "completed"})
+                print(f"已自动关闭 Issue #{n}")
+    except Exception as e:
+        print(f"自动关闭 Issue 失败：{e}")
+
+
 # ---------- 主流程 ----------
 def main():
     ap = argparse.ArgumentParser()
@@ -507,6 +534,7 @@ def main():
         print(f"错误：{e}")
 
     stamp = now_bj.strftime("%Y-%m-%d")
+    close_resolved_issues()
     if missing:
         open_issue(f"[缺报告] 北京 {stamp} 检查：{len(missing)} 份未到", missing)
     if errs:
