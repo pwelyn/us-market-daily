@@ -1,2 +1,3 @@
 us_trade_date,p_base,p_bull,p_bear,end_date,spx_ret_pct,outcome,brier,top_pick_hit,confidence,price_source
 2026-12-08,0.45,0.25,0.3,2026-12-11,-2.631,bear,0.755,0,medium-low,FRED
+2026-12-09,0.45,0.25,0.3,2026-12-14,-3.768,bear,0.755,0,medium-low,FRED
