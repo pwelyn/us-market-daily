@@ -83,3 +83,9 @@ us_trade_date,field,report,reference,source,diff,result
 2026-12-23,us2y,4.86,4.86,Treasury 2 Yr,+0.0bp,ok
 2026-12-23,us10y,5.03,5.03,Treasury 10 Yr,+0.0bp,ok
 2026-12-23,us30y,5.42,5.42,Treasury 30 Yr,+0.0bp,ok
+2026-12-24,dji,50539.15,50539.15,FRED DJIA,+0.000%,ok
+2026-12-24,ixic,25187.15,25187.15,FRED NASDAQCOM,+0.000%,ok
+2026-12-24,ndx,28003.51,28003.51,FRED NASDAQ100,+0.000%,ok
+2026-12-24,us2y,4.85,4.85,Treasury 2 Yr,+0.0bp,ok
+2026-12-24,us10y,5.04,5.04,Treasury 10 Yr,+0.0bp,ok
+2026-12-24,us30y,5.43,5.43,Treasury 30 Yr,+0.0bp,ok

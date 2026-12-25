@@ -8,3 +8,4 @@ us_trade_date,p_base,p_bull,p_bear,end_date,spx_ret_pct,outcome,brier,top_pick_h
 2026-12-16,0.4,0.3,0.3,2026-12-21,5.378,bull,0.74,0,low,FRED
 2026-12-17,0.4,0.35,0.25,2026-12-22,1.688,bull,0.645,0,low,FRED
 2026-12-18,0.4,0.3,0.3,2026-12-23,1.056,bull,0.74,0,low,FRED
+2026-12-21,0.45,0.25,0.3,2026-12-24,1.113,bull,0.855,0,low,report
